@@ -1,0 +1,251 @@
+# ============================================================================
+#  ROYALNET — RULES OF ENGAGEMENT (WAJIB DIBACA AI SEBELUM MENULIS KODE)
+#  BSS/OSS ISP FTTH & RT/RW Net | Node.js + TypeScript + PostgreSQL + Redis
+#  Dokumen ini BUKAN saran. Pelanggaran = perubahan ditolak saat review.
+# ============================================================================
+
+## 0. PETA PENGETAHUAN (GRAPHIFY MAP) — BACA DULU, BARU KODING
+
+Sebelum menyentuh file apa pun, AI WAJIB membaca dokumen berikut:
+
+| Prioritas | Path | Isi |
+|---|---|---|
+| 1 (CORE) | `docs/system-architecture.md` | Buku suci: modul, alur, tabel, invariant |
+| 1 (CORE) | `.clinerules` | File ini |
+| 1 (CORE) | `docs/roadmap.md` | **Fase implementasi + DoD. Kerjakan satu fase per sesi.** |
+| 1 (CORE) | `docs/project-structure.md` | Peta folder & aturan layer |
+| 1 (CORE) | `docs/queueing-architecture.md` | BullMQ, rate limit, outbox |
+| 2 (TECHNICAL) | `db/init.sql` | Skema kanonik + nama kolom persis |
+| 2 (TECHNICAL) | `db/smoke-test.sql` | Perilaku yang dijamin skema |
+| 2 (TECHNICAL) | `db/verify-functions.sql` | Rumus tanggal/uang yang sudah terbukti benar |
+| 2 (TECHNICAL) | `db/smoke-payment-flow.sql` | Alur webhook pembayaran end-to-end |
+| 2 (TECHNICAL) | `db/verify-service-sql.sql` | Statement SQL service yang valid |
+| 3 (REFERENCE) | `src/modules/payments/services/PaymentWebhookService.ts` | Pola transaksi SQL + enqueue |
+| 3 (REFERENCE) | `docs/frontend-ui-changelog.md` | **Aturan tema/tampilan frontend + riwayat perubahan UI. Wajib dibaca sebelum mengubah `royalnet/`.** |
+| 3 (REFERENCE) | `README.md` | Setup + blok perintah validasi |
+| 4 (IGNORE) | `node_modules/**`, `dist/**`, `coverage/**`, `*.log` | Jangan dibaca/diubah |
+
+ATURAN PETA:
+1. Jika sebuah permintaan bertentangan dengan `docs/system-architecture.md`,
+   **dokumen menang**. Ajukan pertanyaan, jangan improvisasi.
+2. Jika tabel/kolom/status tidak ada di `db/init.sql`, anggap TIDAK ADA.
+   Jangan mengarang nama kolom. Cek dulu dengan grep.
+3. Setelah perubahan signifikan, perbarui dokumen CORE pada commit yang sama.
+
+## 1. DATABASE: RAW SQL MURNI — DILARANG ORM
+
+WAJIB:
+- Driver tunggal: `pg` (node-postgres) — `Pool` untuk runtime, `Client` untuk transaksi.
+- Semua SQL ditulis manual dengan **parameterized query** (`$1, $2, ...`).
+- Semua DML multi-tabel memakai transaksi eksplisit: `BEGIN` -> `COMMIT`,
+  dengan `ROLLBACK` di `catch` dan `client.release()` di `finally`.
+- Query non-transaksional memakai `pool.query()`.
+- Query yang dipanggil >1x dan tidak butuh plan khusus => `pool.query({ name: 'qx_name' })`
+  (named prepared statement). Query dinamis (filter opsional) => jangan pakai `name`.
+
+DILARANG KERAS:
+- ORM apa pun: Prisma, TypeORM, Sequelize, Knex query builder, MikroORM, Drizzle.
+- Template literal SQL yang menyisipkan variabel (`WHERE id = ${id}`) — SQL injection.
+- `SELECT *` di kode produksi; daftarkan kolom eksplisit.
+- Menyimpan uang sebagai `FLOAT`/`DOUBLE`/`NUMERIC` desimal. Uang = `BIGINT` rupiah.
+- Mengubah/menghapus data `wallet_transactions`, `consumable_inventory`,
+  `device_movements`, `commission_logs`, `payments`, `audit_logs` (append-only).
+  Koreksi dilakukan dengan entri baru (`*_reversal` / `adjustment`), bukan UPDATE.
+- `DELETE` pada tabel dengan FK `ON DELETE RESTRICT` tanpa menyelesaikan relasinya.
+
+## 2. SKEMA DDL: IMMUTABLE TANPA IZIN
+
+1. `db/init.sql` adalah **sumber kebenaran**. File ini sudah tervalidasi pada
+   PostgreSQL 16.15: **47 tabel, 195 index, 409 constraint, 31 trigger, 6 view,
+   71 function**, idempotent (dijalankan 2x tanpa ERROR/WARNING).
+2. **DILARANG** mengubah `db/init.sql` (tambah/hapus/rename tabel-kolom-index-constraint)
+   tanpa izin eksplisit dari user pada percakapan yang sama.
+3. Perubahan skema yang DIKECUALIKAN:
+   - Menambah tabel/kolom BARU boleh diajukan sebagai file migrasi terpisah
+     `db/migrations/NNNN_nama_perubahan.sql` (idempotent, `IF NOT EXISTS`).
+   - Setiap migrasi WAJIB: (a) kompatibel mundur, (b) tidak memblokir tabel besar
+     (`ADD COLUMN` nullable / `CREATE INDEX CONCURRENTLY`), (c) disertai rollback.
+4. Rename kolom dilarang. Pakai pola expand-migrate-contract (kolom baru -> backfill
+   -> switch kode -> drop kolom lama di release berikutnya).
+5. Setelah perubahan skema apa pun, WAJIB jalankan seluruh suite:
+   ```
+   psql -v ON_ERROR_STOP=1 -d <db> -f db/init.sql          # 2x untuk idempotensi
+   psql -v ON_ERROR_STOP=1 -d <db> -f db/smoke-test.sql
+   psql -v ON_ERROR_STOP=1 -d <db> -f db/verify-functions.sql
+   psql -v ON_ERROR_STOP=1 -d <db> -f db/smoke-payment-flow.sql
+   psql -v ON_ERROR_STOP=1 -d <db> -f db/verify-service-sql.sql
+   ```
+
+## 2b. JEBAKAN POSTGRESQL (JANGAN DIULANG — sudah ditemukan lewat pengujian)
+
+1. **Aritmetika akhir bulan.** JANGAN tulis
+   `x + INTERVAL '1 month' - INTERVAL '1 day'` (hasil meleset karena operator
+   interval disusun ulang saat constant-folding) dan JANGAN tulis
+   `INTERVAL '1 month - 1 day'` (dievaluasi 30-1 = 29 hari).
+   **BENAR:** `(date_trunc('month', x::timestamp) + INTERVAL '2 month')::date - 1`.
+   Selalu gunakan `fn_renewal_end_date(base, n, today)` dan
+   `fn_proration_factor(start, end, min_days)`.
+2. **`date_trunc('month', <date>)` mengembalikan `timestamptz`.**
+   Selalu cast eksplisit: `date_trunc('month', x::timestamp)`.
+3. **`now()` konstan dalam satu transaksi.** Jangan menjadikannya dasar asersi
+   "waktu berubah".
+4. **PL/pgSQL variable shadowing.** Kolom hasil `SELECT ... INTO` tidak boleh
+   bernama sama dengan variabel `DECLARE` (statement tidak akan dieksekusi).
+5. **Uang = BIGINT rupiah.** Tidak ada `float`/`numeric` desimal untuk uang.
+
+## 3. NETWORK AUTOMATION: SEMUA MUTASI KE ROUTEROS/OLT LEWAT BULLMQ
+
+INVARIANT: **tidak ada HTTP request user / cron yang boleh menulis ke RouterOS
+secara langsung di jalur request.**
+
+- Service hanya: (1) validasi, (2) tulis state DB + `outbox_events` dalam SATU
+  transaksi, (3) commit.
+- Worker (`network` queue) membaca outbox dan mengeksekusi RouterOS API.
+- Concurrency per-router: `network_routers.max_concurrent_jobs` (default 1).
+- Satu job = satu sesi RouterOS API. Login sekali, eksekusi banyak perintah,
+  logout (`/quit`) di `finally`.
+- Semua operasi tulis WAJIB idempotent: baca state dulu (`/ppp/secret/print`),
+  baru bertindak, catat di `network_action_jobs` dengan `idempotency_key`.
+- Rate limit: `rate_limit_per_sec`, `min_write_interval_ms` per router.
+- DILARANG: `while` loop di route handler ke MikroTik; `Promise.all` tanpa
+  pembatas ke satu router; menulis massal tanpa chunk.
+- Baca (read-only) yang ringan boleh langsung, tetapi tetap menyimpan hasil ke DB
+  (bukan mengembalikan ke user tanpa cache).
+- FreeRADIUS-ready: `pppoe_username`/`pppoe_password_encrypted` tetap sumber
+  kebenaran; kode tidak boleh mengasumsikan lokasi penyimpanan secret.
+
+## 4. BILLING & UANG: ATURAN TIDAK BOLEH DILANGGAR
+
+1. Uang = `BIGINT` rupiah utuh. Pembulatan WAJIB terpusat di satu util
+   (`money.ts`), `Math.round`, bukan `toFixed` string.
+2. Idempotensi pembayaran:
+   - Webhook dibaca ulang: jika `payments.provider_transaction_id` sudah ada
+     (atau `sender_bank_ref` sudah ada) => balas 200 OK tanpa efek samping.
+   - Perpanjangan masa aktif hanya jika `invoices.renewal_applied = FALSE`,
+     dan set TRUE dalam transaksi yang sama.
+3. Perpanjangan (`subscription_end_date`) dilakukan server-side. Basis:
+   `max(CURRENT_DATE, subscription_end_date lama)`.
+4. Prorata WAJIB lewat `fn_proration_factor(start, end, min_days)`; jangan menulis
+   rumus prorata baru di TypeScript.
+5. Invoice = snapshot. `plan_price_snapshot_idr`, `ppn_rate_percent`,
+   `customer_name_snapshot` DIISI saat terbit, tidak pernah di-refresh.
+6. Satu invoice komisi hanya boleh menunjuk SATU `parent_invoice_id`
+   (unique index). Satu `(invoice, penerima, tipe)` hanya boleh punya satu komisi.
+7. Saldo (`agent_wallets`, `customers.balance_idr`) WAJIB berubah bersamaan dengan
+   entri ledger (`wallet_transactions`) dalam transaksi yang sama, dengan
+   `SELECT ... FOR UPDATE` pada wallet.
+8. Tidak ada "hardcode nominal" di kode: tarif/komisi berasal dari `service_plans`
+   atau `agents`, disalin ke snapshot invoice.
+
+## 5. STATUS & ENUM: IKUTI NILAI YANG SUDAH ADA
+
+Status/tipe adalah string dengan CHECK constraint. Daftar nilai sah HANYA dari
+`db/init.sql`. Ringkasan (jangan menambah nilai tanpa migrasi):
+
+| Kolom | Nilai |
+|---|---|
+| `customers.customer_status` | pending, prospect, active, suspended, terminated, dismantled |
+| `customers.isolate_status` | normal, walled_garden, pppoe_profile, suspended |
+| `customers.fup_status` | normal, throttled, over_quota, suspended |
+| `invoices.invoice_status` | draft, issued, pending, partial, paid, overpaid, cancelled, void, expired, written_off |
+| `invoices.invoice_type` | monthly, installation, prorate, topup, commission, adjustment, late_fee |
+| `invoices.payment_method` | va_midtrans, bank_transfer, ewallet, qris, cash, agent_wallet |
+| `payments.provider` | midtrans, moota, cekmutasi, manual_cash, manual_bank, agent_wallet |
+| `payments.payment_status` | pending, settled, failed, expired, refunded, void |
+| `commission_logs.commission_type` | one_time, recurring |
+| `trouble_tickets.ticket_status` | open, assigned, in_progress, waiting_parts, resolved, closed, cancelled, reopened |
+| `device_inventory.device_status` | in_stock, in_transit, with_technician, installed, returned, retired, lost |
+| `registrations_leads.assign_status` | new, contacted, odp_assigned, waiting_list, scheduled, in_progress, installed, rejected, expired, cancelled |
+| `network_action_jobs.action_status` | queued, running, succeeded, failed, dead_letter, cancelled, skipped |
+| `whatsapp_message_logs.message_status` | queued, processing, sent, delivered, read, failed, retrying, cancelled, expired |
+
+## 6. SECRETS & KONFIGURASI
+
+- Password router/OLT disimpan sebagai **nama env var** (`*_ref`), contoh
+  `MIKROTIK_CORE_PASSWORD`. Nilai asli hanya boleh dibaca `process.env` di
+  layer integrasi, tidak pernah masuk DB/log/response/error message.
+- Webhook signature diverifikasi sebelum parsing bisnis; hasil ke `signature_valid`.
+- Jangan pernah `console.log` payload webhook mentah (berisi nomor rekening/nama).
+  Simpan ke `raw_payload_json`, log hanya `payment_reference` + status.
+- `.env` tidak di-commit. Semua kunci baru WAJIB dicatat di `.env.example`.
+
+## 7. KONVENSI KODE
+
+- TypeScript `strict`. `any` dilarang; gunakan tipe baris DB eksplisit
+  (`Row` interface per DAO).
+- Layer: `routes -> controller -> service -> dao`. Controller tidak menulis SQL.
+  Service tidak menerima `req`/`res`.
+- DAO mengembalikan baris mentah `pg` (`snake_case`); mapping ke DTO dilakukan
+  di service/serializer.
+- Nama: `snake_case` di DB, `camelCase` di TS, `PascalCase` untuk kelas.
+- Setiap service publik wajib punya unit/integration test yang bisa dijalankan
+  tanpa Redis/MikroTik (pakai fake queue & fake pg client).
+- Error: `AppError` dengan `code` numerik stabil + `httpStatus`. Jangan melempar
+  `Error('...')` telanjang di service boundary.
+- Logging: JSON (`logger.info({ msg, ...ctx })`), sertakan `request_id`,
+  `customer_id` (jika ada), `action_job_id` (jika ada).
+
+## 8. TIMEZONE & TANGGAL
+
+- Simpan instant sebagai `TIMESTAMPTZ`, kalender sebagai `DATE`.
+- Zona bisnis `Asia/Jakarta`. Utilitas tanggal WAJIB menerima zona bisnis eksplisit,
+  bukan mengandalkan TZ server. Jangan memakai `new Date().toISOString()` untuk
+  menghitung tanggal tagih.
+
+## 9. DEFINITION OF DONE (untuk setiap perubahan)
+
+1. `npx tsc --noEmit` bersih.
+2. Unit test lulus; integration test DB lulus bila menyentuh DAO.
+3. `db/init.sql` + modul yang disentuh dijalankan terhadap database bersih dan
+   `db/smoke-test.sql` lulus.
+4. Tidak ada query `SELECT *`, tidak ada angka tagihan hardcode di luar
+   plan/snapshot.
+5. Tidak ada mutasi RouterOS di luar worker queue.
+6. Dokumentasi CORE diperbarui bila ada konsep baru.
+7. Daftar "Yang berubah / Mengapa / Risiko" ditulis di deskripsi commit.
+
+## 10. YANG AI TIDAK BOLEH LAKUKAN (RINGKASAN LARANGAN)
+
+1. Menyimpulkan nama tabel/kolom yang tidak ada di `db/init.sql`.
+2. Menambah dependency baru (ORM, query builder, axios di layer DAO) tanpa izin.
+3. Mengubah file di `db/` selain menambah migrasi baru.
+4. Menjalankan perintah yang mengubah state produksi (DROP, TRUNCATE, DELETE massal).
+5. Melempar angka/pratinjau "menurut saya" tanpa mengecek SQL/skema.
+6. Membuat framework/backend kedua di dalam folder frontend, atau menaruh
+   logika bisnis/SQL di frontend.
+7. Membaca, mencetak, menyalin, atau meng-commit file `.env` beserta nilainya.
+8. Menjalankan DDL ke database yang bukan database uji disposable.
+
+## 11. BATAS FRONTEND vs BACKEND (AMANDEMEN)
+
+Repo ini terdiri dari dua bagian yang batasnya tegas:
+
+| Area | Path | Boleh berisi |
+|---|---|---|
+| Backend (BSS/OSS core) | `src/`, `db/`, `docs/` | route/controller/service/DAO, worker, migrasi, dokumen |
+| Frontend (dashboard) | `royalnet/` | React + Vite + Tailwind, komponen, halaman, API client |
+
+ATURAN:
+1. **Frontend TIDAK memuat logika bisnis.** Tidak ada perhitungan prorata,
+   komisi, saldo, tarif, atau status transisi di `royalnet/`. Semua angka
+   berasal dari API.
+2. **Frontend TIDAK menulis SQL** dan tidak mengakses database secara langsung.
+3. Semua panggilan HTTP backend lewat satu API client bertipe
+   (`royalnet/src/api/`), bukan `fetch`/`axios` tersebar di komponen.
+4. **Backend tidak menghasilkan HTML/UI.** Tidak ada template engine, tidak ada
+   render halaman di `src/`.
+5. Menambah library frontend (state manager, form lib, UI kit) WAJIB persetujuan
+   user dan dicatat di `.env.example`/README bila menambah env baru.
+6. Detail keamanan token (localStorage vs httpOnly cookie) harus diputuskan
+   berdasarkan threat model, bukan diwarisi dari starter Vite.
+
+## 12. DISIPLIN PENGERJAAN BERTAHAP (WAJIB)
+
+1. Agent mengerjakan **satu fase** dari `docs/roadmap.md` per sesi.
+2. DILARANG melanjutkan ke fase berikutnya tanpa persetujuan user.
+3. Setiap akhir fase wajib menyertakan laporan: file yang dibuat/diubah,
+   perintah tes + output nyata, yang belum selesai, risiko, dan rekomendasi
+   fase berikutnya.
+4. Klaim "sudah selesai" hanya boleh disertai bukti eksekusi nyata
+   (output `npm test`, `npx tsc --noEmit`, atau psql). Tanpa bukti, tulis
+   "belum diverifikasi".

@@ -1,0 +1,38 @@
+{
+  "name": "royalnet-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RoyalNet BSS/OSS backend — raw SQL (pg), no ORM",
+  "type": "module",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "worker": "tsx --env-file=.env src/worker.ts",
+    "seed:admin": "tsx --env-file=.env src/scripts/seedAdmin.ts",
+    "seed:router": "tsx --env-file=.env src/scripts/seedRouter.ts",
+    "db:migrate": "tsx --env-file=.env src/scripts/applyMigrations.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --import tsx --test-reporter=spec \"tests/**/*.test.ts\"",
+    "test:unit": "node --test --import tsx --test-reporter=spec \"tests/unit/*.test.ts\""
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/cors": "^11.4.1",
+    "bullmq": "^6.7.7",
+    "fastify": "^5.2.1",
+    "ioredis": "^6.0.0",
+    "net-snmp": "^3.29.3",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/net-snmp": "^3.23.0",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.9.3"
+  }
+}

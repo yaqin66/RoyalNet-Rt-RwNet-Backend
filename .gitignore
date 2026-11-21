@@ -1,0 +1,56 @@
+# ============================================================================
+#  RoyalNet — .gitignore
+#  PENTING: file ini melindungi secret (.env) dan artefak build.
+# ============================================================================
+
+# --- Secrets (JANGAN pernah di-commit) --------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# --- Dependency -------------------------------------------------------------
+node_modules/
+.pnp/
+.pnp.js
+
+# --- Build output -----------------------------------------------------------
+dist/
+build/
+out/
+*.tsbuildinfo
+.vite/
+
+# --- Test / coverage --------------------------------------------------------
+coverage/
+.nyc_output/
+*.lcov
+
+# --- Logs -------------------------------------------------------------------
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- Database dump / data pelanggan (JANGAN di-commit) ----------------------
+*.dump
+*.sql.gz
+db/backups/
+db/seeds/local-*.sql
+
+# --- Editor / OS ------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Temp -------------------------------------------------------------------
+tmp/
+temp/
+*.tmp
