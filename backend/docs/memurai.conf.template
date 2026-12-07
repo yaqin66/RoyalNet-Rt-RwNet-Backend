@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# Memurai (Redis-compatible) configuration for isp-billing
+# ---------------------------------------------------------------------------
+# Location once installed:  C:\Program Files\Memurai\memurai.conf
+# Apply with:               Restart-Service Memurai
+#
+# This file is kept in the repo so the settings are reproducible and so the
+# password lives in ONE obvious place (mirrored from REDIS_PASSWORD in .env).
+
+# Only listen locally — never expose Redis to the LAN or internet.
+bind 127.0.0.1
+protected-mode yes
+port 6379
+
+# Must match REDIS_PASSWORD in backend/.env exactly.
+requirepass REPLACE_WITH_REDIS_PASSWORD
+
+# --- BullMQ safety --------------------------------------------------------
+# BullMQ stores jobs in Redis lists. With an LRU/random eviction policy Redis
+# would silently DELETE pending jobs once memory fills up, corrupting the
+# queue. `noeviction` makes Redis reject writes instead, which surfaces as a
+# clear error rather than a missing invoice/PPPoE job.
+maxmemory 64mb
+maxmemory-policy noeviction
+
+# Append-only file keeps queued jobs across a Memurai restart.
+appendonly yes
+appendfsync everysec
+
+# Logging
+loglevel notice
+logfile "C:\Program Files\Memurai\memurai.log"

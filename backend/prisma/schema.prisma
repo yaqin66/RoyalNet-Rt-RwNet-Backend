@@ -1,0 +1,273 @@
+// ---------------------------------------------------------------------
+// ISP FTTH Billing System - Prisma Schema
+// ---------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+  TECHNICIAN
+}
+
+enum CustomerStatus {
+  ACTIVE
+  ISOLATED
+  INACTIVE
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  EXPIRED
+  FAILED
+}
+
+enum InvoiceStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  CANCELLED
+}
+
+enum MikrotikJobType {
+  CREATE_SECRET
+  UPDATE_PROFILE
+  DISCONNECT_SESSION
+  SET_PROFILE_AND_DISCONNECT
+  SYNC_PROFILE
+  DELETE_PROFILE
+}
+
+// ---------------------------------------------------------------------
+// A. MikrotikRouter
+// ---------------------------------------------------------------------
+
+model MikrotikRouter {
+  id          String   @id @default(uuid())
+  name        String
+  ipAddress   String
+  apiUsername String
+  apiPassword String // encrypted at rest (AES-256-GCM)
+  apiPort     Int      @default(8728)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  customers Customer[]
+
+  @@map("mikrotik_routers")
+}
+
+// ---------------------------------------------------------------------
+// B. Package
+// ---------------------------------------------------------------------
+
+model Package {
+  id                   String   @id @default(uuid())
+  name                 String
+  mikrotikProfileName  String // PPP Profile name on the router (PPP > Profiles)
+  price                Decimal  @db.Decimal(12, 2)
+  speedLimit           String // e.g. "20M/20M" — becomes the PPP profile rate-limit
+  isActive             Boolean  @default(true)
+  /**
+   * Who created the PPP profile on the router.
+   * `"billing"` = this app created/updates it (so it may also delete it).
+   * `null`      = it existed in Winbox first; the app updates it but never
+   *               deletes it, because another system may rely on it.
+   */
+  pppProfileOwner      String?
+  /** Name of the profile this app last managed — detects renames. */
+  pppSyncedName        String?
+  /** Optional PPP profile `local-address`, e.g. "10.10.20.1/24". */
+  pppLocalAddress      String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  customers Customer[]
+
+  @@map("packages")
+}
+
+// ---------------------------------------------------------------------
+// C. Customer
+// ---------------------------------------------------------------------
+
+model Customer {
+  id            String         @id @default(uuid())
+  packageId     String
+  routerId      String?
+  name          String
+  phoneNumber   String
+  address       String
+  odpName       String
+  odpPort       Int
+  opticalPower  String
+  pppoeUsername String         @unique
+  pppoePassword String // stored encrypted at rest
+  latitude      Float? // geographic coordinate for the fiber-map view
+  longitude     Float? // geographic coordinate for the fiber-map view
+  status        CustomerStatus @default(ACTIVE)
+  dueDate       Int            @default(10)
+  odpId         String? // optional link to a manually placed FiberOdp
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  package      Package         @relation(fields: [packageId], references: [id])
+  router       MikrotikRouter? @relation(fields: [routerId], references: [id])
+  odp          FiberOdp?       @relation(fields: [odpId], references: [id])
+  transactions Transaction[]
+
+  @@index([status])
+  @@index([packageId])
+  @@index([odpId])
+  // The isolir cron filters on BOTH columns in one sweep
+  // (`status: 'ACTIVE'` + `dueDate <= today`). Separate single-column indexes
+  // force Postgres to bitmap-AND them; this composite serves the scan directly.
+  @@index([status, dueDate])
+  @@map("customers")
+}
+
+// ---------------------------------------------------------------------
+// D. Transaction (invoice + payment)
+// ---------------------------------------------------------------------
+
+model Transaction {
+  id                String        @id @default(uuid())
+  customerId        String
+  invoiceNumber     String        @unique // format INV/YYYYMM/XXXX
+  periodMonth       Int // 1-12
+  periodYear        Int
+  amount            Decimal       @db.Decimal(12, 2)
+  invoiceStatus     InvoiceStatus @default(UNPAID)
+  paymentStatus     PaymentStatus @default(PENDING)
+  paymentMethod     String?
+  midtransSnapToken String?
+  midtransOrderId   String?
+  paidAt            DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@unique([customerId, periodMonth, periodYear])
+  @@index([paymentStatus])
+  // The invoice cron looks up "this customer, this period" before creating a row,
+  // and the dashboard lists "unpaid invoices for period X". Both filter on the
+  // period columns, so index them together with the status.
+  @@index([periodYear, periodMonth])
+  @@index([invoiceStatus, periodYear, periodMonth])
+  @@map("transactions")
+}
+
+// ---------------------------------------------------------------------
+// E. AdminUser (dashboard authentication)
+// ---------------------------------------------------------------------
+
+model AdminUser {
+  id        String    @id @default(uuid())
+  name      String
+  email     String    @unique
+  password  String
+  role      AdminRole @default(ADMIN)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@map("admin_users")
+}
+
+// ---------------------------------------------------------------------
+// F. MikrotikJob (audit trail + retry queue mirror for BullMQ)
+// ---------------------------------------------------------------------
+
+model MikrotikJob {
+  id          String          @id @default(uuid())
+  jobType     MikrotikJobType
+  customerId  String?
+  routerId    String?
+  payload     Json
+  attempts    Int             @default(0)
+  maxAttempts Int             @default(5)
+  status      String          @default("QUEUED") // QUEUED | PROCESSING | DONE | FAILED
+  lastError   String?
+  bullJobId   String?
+  processedAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([status])
+  @@index([customerId])
+  @@map("mikrotik_jobs")
+}
+
+// ---------------------------------------------------------------------
+// G. ActivityLog (simple audit log for admin actions)
+// ---------------------------------------------------------------------
+
+model ActivityLog {
+  id        String   @id @default(uuid())
+  actor     String
+  action    String
+  entity    String?
+  entityId  String?
+  detail    Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("activity_logs")
+}
+
+// ---------------------------------------------------------------------
+// H. FiberRoute (manually drawn fiber-optic cable routes on the map)
+// ---------------------------------------------------------------------
+
+model FiberRoute {
+  id          String   @id @default(uuid())
+  name        String // e.g. "FO-North-01"
+  sourceType  String // 'OLT' | 'ODP' | 'CLIENT'
+  sourceId    String // id of the source node (e.g. "odp-ODP-ANGGREK-04")
+  targetType  String // 'ODP' | 'CLIENT' | 'CUSTOM'
+  targetId    String? // id of the target node (null when free-form / CUSTOM)
+  cableType   String   @default("G.652D")
+  coreCount   Int?
+  lengthMeter Float? // estimated cable length in meters
+  waypoints   Json // [[lat, lng], ...] polyline drawn on the map
+  color       String? // hex color override for the polyline
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([sourceType, sourceId])
+  @@map("fiber_routes")
+}
+
+// ---------------------------------------------------------------------
+// I. FiberOdp (Optical Distribution Point placed manually on the map)
+// ---------------------------------------------------------------------
+
+model FiberOdp {
+  id        String   @id @default(uuid())
+  name      String   @unique // e.g. "ODP-ANGGREK-04"
+  lat       Float // geographic latitude picked on the fiber map
+  lng       Float // geographic longitude picked on the fiber map
+  capacity  Int? // number of available ports (optional)
+  notes     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customers Customer[]
+
+  @@map("fiber_odps")
+}

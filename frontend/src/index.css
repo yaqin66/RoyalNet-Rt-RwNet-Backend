@@ -1,0 +1,108 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-slate-100 text-slate-800 antialiased;
+    font-family: theme('fontFamily.sans');
+  }
+}
+
+@keyframes confirmIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-primary {
+    @apply btn bg-brand-600 text-white hover:bg-brand-700 focus:ring-brand-500;
+  }
+  .btn-secondary {
+    @apply btn bg-white text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 focus:ring-brand-500;
+  }
+  .btn-danger {
+    @apply btn bg-red-600 text-white hover:bg-red-700 focus:ring-red-500;
+  }
+  .btn-success {
+    @apply btn bg-emerald-600 text-white hover:bg-emerald-700 focus:ring-emerald-500;
+  }
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs;
+  }
+
+  .input {
+    @apply block w-full rounded-lg border-0 py-2 px-3 text-sm text-slate-900 shadow-sm ring-1 ring-inset ring-slate-300 placeholder:text-slate-400 focus:ring-2 focus:ring-inset focus:ring-brand-600 disabled:bg-slate-50;
+  }
+  .label {
+    @apply mb-1 block text-sm font-medium text-slate-700;
+  }
+  .field-error {
+    @apply mt-1 text-xs text-red-600;
+  }
+
+  .card {
+    @apply rounded-xl bg-white p-5 shadow-card;
+  }
+  .badge {
+    @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+  .table-wrap {
+    @apply overflow-x-auto rounded-xl bg-white shadow-card;
+  }
+  .table {
+    @apply min-w-full divide-y divide-slate-200 text-sm;
+  }
+  .table thead th {
+    @apply bg-slate-50 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-slate-500;
+  }
+  .table tbody td {
+    @apply whitespace-nowrap px-4 py-3 text-slate-700;
+  }
+  .table tbody tr {
+    @apply border-b border-slate-100 last:border-0 hover:bg-slate-50;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Fiber map (Leaflet) tweaks                                          */
+/* ------------------------------------------------------------------ */
+.leaflet-container {
+  font-family: inherit;
+  background: #e2e8f0;
+}
+.leaflet-container:focus,
+.leaflet-container:focus-visible {
+  outline: none;
+}
+/* Keep the zoom control clear of the floating editor panel. */
+.leaflet-top.leaflet-left {
+  left: 19rem;
+}
+@media (max-width: 640px) {
+  .leaflet-top.leaflet-left {
+    left: 0;
+  }
+}
+.fiber-map-marker {
+  background: transparent;
+  border: 0;
+}
+.leaflet-popup-content {
+  margin: 0.75rem 0.875rem;
+}
+.leaflet-popup-content-wrapper {
+  border-radius: 0.75rem;
+}

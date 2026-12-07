@@ -1,0 +1,345 @@
+### =========================================================================
+### ISP Billing — per-menu API collection
+###
+### Open this file in VS Code with the "REST Client" extension (humao.rest-client)
+### and click "Send Request" above any block. Every sidebar menu has its own URL,
+### so each one can be exercised in isolation.
+###
+### The token is captured automatically from the login response below, so you
+### only need to run the "LOGIN" request once.
+### =========================================================================
+
+@base = http://localhost:5000/api
+@user = admin@isp.local
+@password = admin123
+
+# Paste an id here when you want to test the :id routes.
+@customerId = 00000000-0000-0000-0000-000000000000
+@packageId  = 00000000-0000-0000-0000-000000000000
+@routerId   = 00000000-0000-0000-0000-000000000000
+@invoiceId  = 00000000-0000-0000-0000-000000000000
+
+### ---------------------------------------------------------------------------
+### 0. LOGIN — run this first, it fills @token for every request below
+### ---------------------------------------------------------------------------
+# @name login
+POST {{base}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{user}}",
+  "password": "{{password}}"
+}
+
+###
+@token = {{login.response.body.data.token}}
+
+
+### ---------------------------------------------------------------------------
+### 1. DASHBOARD  (menu: /dashboard)
+### ---------------------------------------------------------------------------
+
+### 1a. Kartu ringkasan dashboard
+GET {{base}}/dashboard/stats
+Authorization: Bearer {{token}}
+
+### 1b. Topologi jaringan (skematik)
+GET {{base}}/dashboard/network-map
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 2. PELANGGAN  (menu: /customers)
+### ---------------------------------------------------------------------------
+
+### 2a. List pelanggan
+GET {{base}}/customers
+Authorization: Bearer {{token}}
+
+### 2b. Filter: hanya ACTIVE, cari "siti"
+GET {{base}}/customers?status=ACTIVE&search=siti
+Authorization: Bearer {{token}}
+
+### 2c. Detail satu pelanggan
+GET {{base}}/customers/{{customerId}}
+Authorization: Bearer {{token}}
+
+### 2d. Tambah pelanggan TANPA menyentuh router (aman untuk testing menu)
+# syncRouter=false -> tidak membuat antrean job di menu "Antrean Router"
+POST {{base}}/customers?syncRouter=false
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "packageId": "{{packageId}}",
+  "name": "Pelanggan Uji API",
+  "phoneNumber": "081200000001",
+  "address": "Jl. Pengujian No. 1",
+  "odpName": "ODP-TEST",
+  "odpPort": 1,
+  "opticalPower": "-19.5",
+  "pppoeUsername": "uji.api.001",
+  "pppoePassword": "rahasia123",
+  "status": "ACTIVE",
+  "dueDate": 10
+}
+
+### 2e. Ubah pelanggan
+PUT {{base}}/customers/{{customerId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "address": "Jl. Pengujian No. 2"
+}
+
+### 2f. Isolir (DB-only saat syncRouter=false)
+POST {{base}}/customers/{{customerId}}/isolate?syncRouter=false
+Authorization: Bearer {{token}}
+
+### 2g. Aktifkan kembali (DB-only)
+POST {{base}}/customers/{{customerId}}/activate?syncRouter=false
+Authorization: Bearer {{token}}
+
+### 2h. Hapus — soft (default): dinonaktifkan bila masih punya transaksi
+DELETE {{base}}/customers/{{customerId}}?mode=soft
+Authorization: Bearer {{token}}
+
+### 2i. Hapus — hard: 409 bila masih punya transaksi
+DELETE {{base}}/customers/{{customerId}}?mode=hard
+Authorization: Bearer {{token}}
+
+
+
+### ---------------------------------------------------------------------------
+### 3. PAKET INTERNET  (menu: /packages)
+### ---------------------------------------------------------------------------
+
+### 3a. List paket
+GET {{base}}/packages
+Authorization: Bearer {{token}}
+
+### 3b. Detail paket
+GET {{base}}/packages/{{packageId}}
+Authorization: Bearer {{token}}
+
+### 3c. Tambah paket
+POST {{base}}/packages
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Paket Uji 10 Mbps",
+  "mikrotikProfileName": "profile-uji-10",
+  "price": 150000,
+  "speedLimit": "10M/10M",
+  "isActive": true
+}
+
+### 3d. Ubah paket
+PUT {{base}}/packages/{{packageId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "price": 175000
+}
+
+### 3e. Hapus paket
+DELETE {{base}}/packages/{{packageId}}
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 4. TAGIHAN & PEMBAYARAN  (menu: /invoices)
+### ---------------------------------------------------------------------------
+
+### 4a. List invoice
+GET {{base}}/invoices
+Authorization: Bearer {{token}}
+
+### 4b. Filter periode + status
+GET {{base}}/invoices?status=UNPAID&periodYear=2026&periodMonth=10
+Authorization: Bearer {{token}}
+
+### 4c. Detail invoice
+GET {{base}}/invoices/{{invoiceId}}
+Authorization: Bearer {{token}}
+
+### 4d. Generate tagihan periode tertentu
+POST {{base}}/invoices/generate
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "periodMonth": 10,
+  "periodYear": 2026,
+  "onlyActive": true
+}
+
+### 4e. Jalankan auto-billing
+POST {{base}}/invoices/generate-auto
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{}
+
+### 4f. Pembayaran manual
+POST {{base}}/invoices/{{invoiceId}}/manual-payment
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "paymentMethod": "CASH"
+}
+
+### 4g. Hapus invoice
+DELETE {{base}}/invoices/{{invoiceId}}
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 5. ROUTER MIKROTIK  (menu: /routers)
+### ---------------------------------------------------------------------------
+
+### 5a. List router
+GET {{base}}/routers
+Authorization: Bearer {{token}}
+
+### 5b. Detail router
+GET {{base}}/routers/{{routerId}}
+Authorization: Bearer {{token}}
+
+### 5c. Tes koneksi (ping) ke router
+POST {{base}}/routers/{{routerId}}/ping
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 6. PETA JARINGAN / MAPS  (menu: /fiber-map)
+### ---------------------------------------------------------------------------
+
+### 6a. Data peta (koordinat ODP, client, jalur FO)
+GET {{base}}/fiber-map
+Authorization: Bearer {{token}}
+
+### 6b. Jalur FO yang digambar manual
+GET {{base}}/fiber-routes
+Authorization: Bearer {{token}}
+
+### 6c. Master data ODP
+GET {{base}}/fiber-odps
+
+
+### ---------------------------------------------------------------------------
+### 7. ANTREAN ROUTER / JOBS  (menu: /jobs)
+### ---------------------------------------------------------------------------
+
+### 7a. List antrean (default 50 terbaru)
+GET {{base}}/jobs
+Authorization: Bearer {{token}}
+
+### 7b. Filter status + tipe job
+GET {{base}}/jobs?status=QUEUED&jobType=CREATE_SECRET
+Authorization: Bearer {{token}}
+
+### 7c. Pagination
+GET {{base}}/jobs?limit=10&page=2
+Authorization: Bearer {{token}}
+
+### 7d. Job milik satu pelanggan
+GET {{base}}/jobs?customerId={{customerId}}
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 8. LOG AKTIVITAS  (menu: /activity)
+### ---------------------------------------------------------------------------
+
+### 8a. List log terbaru (default 30)
+GET {{base}}/activity
+Authorization: Bearer {{token}}
+
+### 8b. Filter aksi + entitas
+GET {{base}}/activity?action=LOGIN&entity=AdminUser
+Authorization: Bearer {{token}}
+
+### 8c. Rentang tanggal (to inklusif sampai akhir hari)
+GET {{base}}/activity?from=2026-01-01&to=2026-12-31
+Authorization: Bearer {{token}}
+
+### 8d. Pencarian bebas + pagination
+GET {{base}}/activity?search=pelanggan&limit=20&page=1
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 9. MANAJEMEN ADMIN  (menu: /admins)  — hanya SUPER_ADMIN
+### ---------------------------------------------------------------------------
+
+### 9a. List admin
+GET {{base}}/admins
+Authorization: Bearer {{token}}
+
+### 9b. Filter role
+GET {{base}}/admins?role=SUPER_ADMIN&isActive=true
+Authorization: Bearer {{token}}
+
+### 9c. Tambah admin
+POST {{base}}/admins
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Teknisi Uji",
+  "email": "teknisi.uji@isp.local",
+  "password": "rahasia123",
+  "role": "TECHNICIAN"
+}
+
+
+### ---------------------------------------------------------------------------
+### 10. CONTOH ERROR (untuk memastikan konvensi kode status)
+### ---------------------------------------------------------------------------
+
+### 10a. Tanpa token -> 401
+GET {{base}}/customers
+
+### 10b. Limit melebihi batas -> 422
+GET {{base}}/jobs?limit=999
+Authorization: Bearer {{token}}
+
+### 10c. Status tidak dikenal -> 422
+GET {{base}}/jobs?status=SALAH
+Authorization: Bearer {{token}}
+
+### 10d. Id tidak ada -> 404
+GET {{base}}/packages/00000000-0000-0000-0000-000000000000
+Authorization: Bearer {{token}}
+
+
+### ---------------------------------------------------------------------------
+### 11. ALIAS LAMA (masih jalan, membawa header Deprecation: true)
+### ---------------------------------------------------------------------------
+
+### 11a. /dashboard/jobs -> pindah ke /jobs
+GET {{base}}/dashboard/jobs
+Authorization: Bearer {{token}}
+
+### 11b. /dashboard/activity -> pindah ke /activity
+GET {{base}}/dashboard/activity
+Authorization: Bearer {{token}}
+
+### 11c. /dashboard/fiber-map -> pindah ke /fiber-map
+GET {{base}}/dashboard/fiber-map
+Authorization: Bearer {{token}}
+
+### 11d. /transactions -> pindah ke /invoices
+GET {{base}}/transactions
+Authorization: Bearer {{token}}
+
+### 11e. /auth/admins -> pindah ke /admins
+GET {{base}}/auth/admins
+Authorization: Bearer {{token}}
+
+Authorization: Bearer {{token}}
